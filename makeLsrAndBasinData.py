@@ -125,8 +125,8 @@ def getUpstreamArray(xIn): #get number of upstream basins
     return (upstreamAr, upstreamNum)
 
 
-def mergeUpstreamRefactored(basinData, ffmpPath4326, maskPoint='null'):
-    # print('in merge Upstream',ffmpPath4326)
+def mergeUpstreamRefactored(basinData, basinLookupObj, maskPoint='null'):
+    # print('test obj', basinLookupObj)
     # print('basin data type', basinData)
     basinDataObj = basinData[0]
     numUpstream = basinDataObj['numUpstream']
@@ -141,20 +141,24 @@ def mergeUpstreamRefactored(basinData, ffmpPath4326, maskPoint='null'):
             currBasinId = basinDataObj[upstreamString]
             # print(upstreamString, currBasinId)
             whereStmt = f"BASIN_ID={currBasinId}"
-            upstreamBasin = pyogrio.read_dataframe(ffmpPath4326, where=whereStmt)
+            # upstreamBasin = pyogrio.read_dataframe(ffmpPath4326, where=whereStmt)
+            upstreamBasin = basinLookupObj.get(currBasinId)
+            # print('upstream basin from lookup', basinLookupObj[currBasinId])
             # print('upstream Basin', upstreamBasin)
-            if upstreamBasin.empty:
+            if upstreamBasin is None:
                 print('could not get upstream basin shape')
             else:
-                # upstreamBasindict = gpd.read_file(ffmpPath4326, mask=maskPoint)
-                upstreamBasinDict = removeNoneAndFlatten(upstreamBasin.to_dict('records'))
-                # print('readThig', removeNoneAndFlatten(upstreamBasinDict))
-                # print('len', len(upstreamBasinDict))
-                # print('merged!!!!!!!!!!!!!!!!!!!!!!!!!!! above',type(merged))
-                # print('upstreamBasinDict',upstreamBasinDict)
-                merged.append(upstreamBasinDict[0])
-                # print('merged!!!!!!!!!!!!!!!!!!!!!!!!!!!1',merged)
-                # upstreamBasin.to_file("upstream1.shp")
+                merged.append(upstreamBasin.copy())
+                wasMerged = True
+                # # upstreamBasindict = gpd.read_file(ffmpPath4326, mask=maskPoint)
+                # upstreamBasinDict = removeNoneAndFlatten(upstreamBasin.to_dict('records'))
+                # # print('readThig', removeNoneAndFlatten(upstreamBasinDict))
+                # # print('len', len(upstreamBasinDict))
+                # # print('merged!!!!!!!!!!!!!!!!!!!!!!!!!!! above',type(merged))
+                # # print('upstreamBasinDict',upstreamBasinDict)
+                # merged.append(upstreamBasinDict[0])
+                # # print('merged!!!!!!!!!!!!!!!!!!!!!!!!!!!1',merged)
+                # # upstreamBasin.to_file("upstream1.shp")
                 wasMerged=True
             idx = idx + 1
         # print('merged', merged)
@@ -285,18 +289,37 @@ def makeBasinDfsFromLsrs(date1, date2, wfoAr, indivOutLocation, dissolvedOutLoca
         currWfoLower = currWfo.lower()
         print('ffmp wfo', ffmpWfo)
         ffmpPath = f'basinShapefiles/WR_FFMP_Manual/{ffmpWfo}/FFMP_aggr_basins.shp'
-        ffmpPath4326 = f'basinShapefiles/WR_FFMP_Manual/{ffmpWfo}/FFMP_aggr_basins_4326.shp'
+        # ffmpPath4326 = f'basinShapefiles/WR_FFMP_Manual/{ffmpWfo}/FFMP_aggr_basins_4326.shp'
+        # ffmpPath4326 = f'basinShapefiles/WR_FFMP_Manual/{ffmpWfo}/FFMP_aggr_basins_4326.shp'
+        ffmpPath4326 = f'basinShapefiles/WR_FFMP_Manual/{currWfo}/FFMP_aggr_basins_4326.pkl'
         if exists(ffmpPath4326):
             print('i exist')
             
         else:
-            print('i dont exist')
-            currWfoGeoDf = gpd.GeoDataFrame.from_file(ffmpPath, crs = 'EPSG:4326')
-            currWfoGeoDf.set_crs(crs='EPSG:4326', inplace=True)
-            currWfoGeoDf.to_crs(crs='EPSG:4326', inplace=True)
-            currWfoGeoDf.to_file(ffmpPath4326)
+            print('i dont exist, no ffmp basins for wfo', currWfo)
+            continue
+            # currWfoGeoDf = gpd.GeoDataFrame.from_file(ffmpPath, crs = 'EPSG:4326')
+            # currWfoGeoDf.set_crs(crs='EPSG:4326', inplace=True)
+            # currWfoGeoDf.to_crs(crs='EPSG:4326', inplace=True)
+            # currWfoGeoDf.to_file(ffmpPath4326)
         
         print('done')  
+        print('reading ffmp basin data', ffmpPath4326)
+        # ffmpBasinData = gpd.read_file(ffmpPath4326, crs='EPSG:4326')
+        ffmpBasinData = pd.read_pickle(ffmpPath4326)
+        print('loaded FFMP basin data')
+
+# Then use spatial index for fast lookups
+        spatial_index = ffmpBasinData.sindex
+        print('created spatila index')
+
+        #doing this so don't have to look up every upstream basin
+        basinLookup = {}
+
+        print('making basin lookup')
+        for idx, row in ffmpBasinData.iterrows():
+            basinLookup[row['BASIN_ID']] = row.to_dict()
+        print('made basin lookup')
         
         
         
@@ -347,14 +370,41 @@ def makeBasinDfsFromLsrs(date1, date2, wfoAr, indivOutLocation, dissolvedOutLoca
             currLsrRemark = currLsrProps['remark']
             lsrBasinsSums = 0
             # dataframe with current ffmp basin
-            lsrFFMPBasin = gpd.read_file(ffmpPath4326, mask=currPoint, crs = 'EPSG:4326')
-            lsrFFMPBasin['numUpstream'] = lsrFFMPBasin.apply(getUpstream, axis=1)
+            # Use spatial index to find intersecting basin
+            # possible_matches_idx = list(spatial_index.intersection(currPoint.bounds[0]))
+            matches = spatial_index.query(currPoint.geometry, predicate='intersects')
+
+            # Extract just the second array (the tree indices)
+            # When you use spatial_index.query(), it actually returns two separate lists bundled together:
+
+            # Index 0 (The Input): The index of the geometry you searched with (your point, which is 0).
+
+            # Index 1 (The     Match): The index of the geometry it found in the tree (the basin, which is 144).
+            possible_matches_idx = matches[1]
+            print('possible_matches_idx', possible_matches_idx)
+            lsrFFMPBasin = ffmpBasinData.iloc[possible_matches_idx].copy()
+            if not lsrFFMPBasin.empty:
+                lsrFFMPBasin['numUpstream'] = lsrFFMPBasin.apply(getUpstream, axis=1)
+                lsrFFMPBasin_id =  lsrFFMPBasin['BASIN_ID'].iloc[0]
+                upstreamData = basinLookup[lsrFFMPBasin_id]
+                lsrFFMPBasinDict = lsrFFMPBasin.to_dict('records')
+            else:
+                # If no map intersection occurred, set this to empty so the rest of your loop paths handle it safely
+                lsrFFMPBasinDict = [] 
+                print(f"⚠️ Alert: LSR Point falls outside your map boundaries at Lat: {currLsrLat}, Lon: {currLsrLon}")
+
+            # print('lsr ffmp data orig', lsrFFMPBasin)
+            # print('row[BASIN_ID]', row['BASIN_ID'])
+            # print('lsrFFMPBasin basin ID', lsrFFMPBasin['BASIN_ID'])
+            # print('upstream data, new lookup', upstreamData)
             # lsrFFMPBasin['lsrTime'] = currLsrTime
             # lsrFFMPBasinDict is just the single basin conneccted to the LSR
             lsrFFMPBasinDict = lsrFFMPBasin.to_dict('records')
+            # print('lsrFFMPBasinDict', lsrFFMPBasinDict)
             if len(lsrFFMPBasinDict) > 0: #checks to see if there is a basin connected to LSR
                 # currLsrAllBasins is dictionary with lsr basin and upstream basins
-                currLsrAllBasinsDictionaryList = mergeUpstreamRefactored(lsrFFMPBasinDict, ffmpPath4326, currPoint) #returns a list of dictionaries. each dictionary is a basin that drains to the point
+                currLsrAllBasinsDictionaryList = mergeUpstreamRefactored(lsrFFMPBasinDict, basinLookup, currPoint) #returns a list of dictionaries. each dictionary is a basin that drains to the point
+                # print('currLsrAllBasinsDictionaryList', currLsrAllBasinsDictionaryList)
                 # print('this is the thing that is none', currLsrAllBasinsDictionaryList)
                 # print('this is the thing that is sent to mergeUpstream that turns it to none', lsrFFMPBasinDict)
                 # print('thisis what it was before it was turnd to dict in line 316', lsrFFMPBasin)

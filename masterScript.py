@@ -16,8 +16,10 @@ import numpy
 from makeLsrAndBasinData import makeBasinDfsFromLsrs
 # from getAORC import getAorcPrecip
 from getAORC import getAorcPrecip_forMasterScript
-from getNexrad import handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini, get_mrms_1hr_max, get_report_L3_data_stream
+from getNexrad import handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini, get_mrms_1hr_max, get_report_L3_data_stream, get_mrms_accumulations
 from downloadGooglePrecip import downloadDataFile, getSingleFile
+from datetime import datetime
+import matplotlib.pyplot as plt
 
 import time
 
@@ -131,10 +133,11 @@ def getBasinAttrsUnGrouped(x): #for each group calculates the following attribut
     return pd.Series([ numUpstream, cat_1hr, cat_3hr, cat_6hr], index=['numUpstream', 'cat_1hr', 'cat_3hr', 'cat_6hr'])
 
 def get_combined_precip(row, guidance_time_interval, **kwargs): #this gets both radar adn oarc precip
-    print('new row', row['lsrTime'])
+    print('new row', row['lsrId'], row['lsrTime'])
     lsrTime = row['lsrTime']
     lsrLat = row['lsrLat']
     lsrLon = row['lsrLon']
+    lsrId = row['lsrId']
     basinGeometry = row['geometry']
     buffer_distance = 0.25
     # print('type geom', type(basinGeometry))
@@ -154,94 +157,127 @@ def get_combined_precip(row, guidance_time_interval, **kwargs): #this gets both 
     ##################################################################################################
     ######################################################################################################
     ###   THIS PART DOES THE DATA FOR NEXRAD AND MRMS. UNCOMMENT TO NEXT DOUBLE HASH ROW TO RUN ##
-#     # sTART cOMMENTED SECTION 
+    # sTART cOMMENTED SECTION 
 
-#     # 2. Extract variables needed for Radar download
+    # 2. Extract variables needed for Radar download
     
 
-#     # 3. Get the Radar data (wrapped in try/except because radar files are sometimes missing)
-#     radar_1hr_max = None
-#     radar_3hr_max = None
-#     radar_6hr_max = None
-#     radar_1hr_mean = None
+    # 3. Get the Radar data (wrapped in try/except because radar files are sometimes missing)
+    radar_1hr_max = None
+    radar_3hr_sum = None
+    radar_6hr_sum = None
+    radar_1hr_max_time = None
     
-#     try:
-# ###################################################
-# ####### This is my OG method with I/O        
-#         # Download the TAR file from Google Cloud
-#         # radar_file_tar = downloadDataFile(lsrTime, lsrLat, lsrLon)
+    try:
+###################################################
+####### This is my OG method with I/O        
+        # Download the TAR file from Google Cloud
+        # radar_file_tar = downloadDataFile(lsrTime, lsrLat, lsrLon)
         
-#         # if radar_file_tar:
-#         #     # Extract the 1-hour precip product (N1P)
-#         #     radar_file = getSingleFile(radar_file_tar, lsrTime, abbrev='N1P')
+        # if radar_file_tar:
+        #     # Extract the 1-hour precip product (N1P)
+        #     radar_file = getSingleFile(radar_file_tar, lsrTime, abbrev='N1P')
             
-#         #     if radar_file:
-#         #         # Calculate basin stats using your corrected Py-ART function
-#         #         radar_stats = getBasinPrecipNewerGemini(radar_file, basinGeometry)
-#         #         radar_1hr_max = radar_stats['radarMax']
-#         #         radar_1hr_mean = radar_stats['radarMean']
-# #### end of OG method
-# ############################### 
-#         print('in master script going to the get repord L# data stream function')
-#         radar_files_list, target_hours  = get_report_L3_data_stream(lsrTime, lsrLat, lsrLon, abbrev='DAA')
-#         print('radar_files_list from masterscript. sending these to nadnle radar memory files function', radar_files_list)
-#         print('have the radar files list in masterscript now passing it to that other script')
-#         if radar_files_list is not None and len(radar_files_list) > 0 and target_hours is not None:
-#             radar_stats = handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini(radar_files_list,target_hours, buffered_geometry)
-#             print('got some radar stats ***********************!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')
-#             print('radar stats', radar_stats)
-#             radar_1hr_max = radar_stats['radarMax']
-#             radar_1hr_mean = radar_stats['radarMean']
+        #     if radar_file:
+        #         # Calculate basin stats using your corrected Py-ART function
+        #         radar_stats = getBasinPrecipNewerGemini(radar_file, basinGeometry)
+        #         radar_1hr_max = radar_stats['radarMax']
+        #         radar_1hr_mean = radar_stats['radarMean']
+#### end of OG method
+############################### 
+        print('in master script going to the get repord L# data stream function')
+        radar_files_list, target_hours  = get_report_L3_data_stream(lsrTime, lsrLat, lsrLon, abbrev='DAA')
+        print('radar_files_list from masterscript. sending these to nadnle radar memory files function', radar_files_list)
+        print('have the radar files list in masterscript now passing it to that other script')
+        if radar_files_list is not None and len(radar_files_list) > 0 and target_hours is not None:
+            print('do i have an lsr Id here?', lsrId)
+            radar_stats = handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini(radar_files_list,target_hours, buffered_geometry, lsrId)
+            print('got some radar stats ***********************!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')
+            print('radar stats', radar_stats)
+            radar_1hr_max = radar_stats['max_1hr_value']
+            radar_1hr_max_time = radar_stats['max_1hr_time']
+            radar_3hr_sum =  radar_stats["precip_3hr_sum"]
+            radar_6hr_sum =  radar_stats["precip_6hr_sum"]
+
+            print(radar_1hr_max, radar_3hr_sum, radar_6hr_sum, radar_1hr_max_time)
                    
-#     except Exception as e:
-#         print(f"Failed to process radar for this row: {e}")
+    except Exception as e:
+        print(f"Failed to process radar for this row: {e}")
 
-#     # 3. Get MRMS Radar-Only (1km, Raw Radar)
-#     mrms_radar_1hr_max = get_mrms_1hr_max(lsrTime, buffered_geometry, product="RadarOnly_QPE_01H")
+    # 3. Get MRMS Radar-Only (1km, Raw Radar)
+    # Convert datetime object to string if your radar script returns a datetime object instead of a string
+    # Determine timing reference for MRMS
+    print('lsr time', lsrTime)
+    if radar_1hr_max_time and isinstance(radar_1hr_max_time, str) and "_" in radar_1hr_max_time:
+        try:
+            # 1. Isolate the "202303150959" piece from the end of the filename
+            raw_timestamp = radar_1hr_max_time.split("_")[-1]
+            
+            # 2. Parse the string using the pattern: YearMonthDayHourMinute
+            parsed_dt = datetime.strptime(raw_timestamp, "%Y%m%d%H%M")
+            
+            # 3. Convert it to the standardized format for MRMS
+            mrms_time = parsed_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            
+        except Exception as parse_error:
+            print(f"Failed to parse radar filename timestamp '{radar_1hr_max_time}': {parse_error}")
+            mrms_time = lsrTime  # Fallback if the string formatting breaks
+    else:
+        # Fallback to the original LSR report time if no radar file was processed
+        mrms_time = lsrTime
 
-#     # 4. Get MRMS MultiSensor (1km, Gauge-Adjusted)
-#     mrms_gauge_1hr_max = get_mrms_1hr_max(lsrTime, buffered_geometry, product="MultiSensor_QPE_01H_Pass2")
+    print(f"Fetching MRMS data arrays using timestamp: {mrms_time}")
 
-#     # 5. Return everything combined into a single Pandas Series
-#     return pd.Series([
-#         aorc_1hr_max, aorc_3hr_max, aorc_6hr_max, 
-#         radar_1hr_max, radar_1hr_mean,
-#         mrms_radar_1hr_max, mrms_gauge_1hr_max
-#     ])
-# # STOP COMMENT SECTION 
+    # 3. Fetch all Radar-Only MRMS accumulations (1hr, 3hr, 6hr)
+    mrms_rad_1h, mrms_rad_3h, mrms_rad_6h = get_mrms_accumulations(
+        mrms_time, buffered_geometry, product="RadarOnly_QPE_01H", lsrId = lsrId
+    )
+
+    # 4. Fetch all MultiSensor MRMS accumulations (1hr, 3hr, 6hr)
+    mrms_gag_1h, mrms_gag_3h, mrms_gag_6h = get_mrms_accumulations(
+        mrms_time, buffered_geometry, product="MultiSensor_QPE_01H_Pass2", lsrId = lsrId
+    )
+
+    out_data = [
+        aorc_1hr_max, aorc_3hr_max, aorc_6hr_max, 
+        radar_1hr_max, radar_3hr_sum, radar_6hr_sum,
+        mrms_rad_1h, mrms_rad_3h, mrms_rad_6h,
+        mrms_gag_1h, mrms_gag_3h, mrms_gag_6h
+    ]
+    
+    # 2. Append the line directly to your CSV file on disk
+    cols = ['lsrId', 'lsrTime', 'lsrLat', 'lsrLon', 'aorc_1hr_max', 'aorc_3hr_max', 'aorc_6hr_max', 'nexrad_1hr_max', 'nexrad_3hr_sum', 'nexrad_6hr_sum', 'mrms_radar_1hr', 'mrms_radar_3hr', 'mrms_radar_6hr', 'mrms_gauge_1hr', 'mrms_gauge_3hr', 'mrms_gauge_6hr']
+    pd.DataFrame([[lsrId, lsrTime, lsrLat, lsrLon] + out_data], columns=cols).to_csv(finalDfByLsrOutName, mode='a', header=not os.path.exists(finalDfByLsrOutName), index=False)
+    
+    # 3. Return your original Series exactly as before
+    return pd.Series(out_data)
+
+
+# STOP COMMENT SECTION 
 #############################################################################################
 #### END OF THE PART THAT GETS NEXRAD AND MRMS. 
 ######################################################################
 
-    return pd.Series([
-        aorc_1hr_max, aorc_3hr_max, aorc_6hr_max
-    ])
+    # return pd.Series([
+    #     aorc_1hr_max, aorc_3hr_max, aorc_6hr_max
+    # ])
 
 
 def getAorcPrecip(basinDf, finalDfByLsrOutName, categoryInfoDfOutName, guidance_time_interval):
     if isinstance(basinDf, gpd.GeoDataFrame):
         shapefilePath = f"{finalDfByLsrOutName.split('.')[0]}.shp"
         print('shapefile path name line 123', shapefilePath)
+        # --- This resets the csvs where saving run data as it runs Wipe out old file at the start of a fresh run ---
+        if os.path.exists(finalDfByLsrOutName):
+            print(f"🧹 Clearing out old version of {finalDfByLsrOutName} before initializing apply...")
+            os.remove(finalDfByLsrOutName)
+        # ----------------------------------------------------------------
         # print('basin df', basinDf)
         # basinDf[['aorcPrecip6hrMin','aorcPrecip6hrMax','aorcPrecip6hrMean', 'aorcPrecip6hrMedian', 'aorcPrecip6hrMode']] = basinDf.apply(getAorcPrecipTest, guidance_time_interval, statType="mean", datasetLen = len(basinDf), axis=1)
         # basinDf[['precip_1','precip_3','precip_6']] = basinDf.apply(
 #####################################
-# ## UNCOMMENT BELOW IF DOING only AORC     
-        basinDf[['precip_1', 'precip_3', 'precip_6']] = basinDf.apply(
-            get_combined_precip, 
-            # getAorcPrecip_forMasterScript, 
-            axis=1, 
-            args=(guidance_time_interval,), # Positional arguments go here as a tuple
-            statType="mean",               # Keyword arguments can stay as they are
-            datasetLen=len(basinDf)        # Keyword arguments
-        )
-# end of uncomment for only AORC        
-#####################################
-# ## UNCOMMENT BELOW IF DOING MULTIPLE PRECIP SOURCES        
-
-#         basinDf[['precip_1', 'precip_3', 'precip_6', 
-#                  'radar_1hr_max', 'radar_1hr_mean', 
-#                  'mrms_radar_1hr_max', 'mrms_gauge_1hr_max']] = basinDf.apply(
+# # ## UNCOMMENT BELOW IF DOING only AORC     
+#         basinDf[['precip_1', 'precip_3', 'precip_6']] = basinDf.apply(
 #             get_combined_precip, 
 #             # getAorcPrecip_forMasterScript, 
 #             axis=1, 
@@ -249,11 +285,27 @@ def getAorcPrecip(basinDf, finalDfByLsrOutName, categoryInfoDfOutName, guidance_
 #             statType="mean",               # Keyword arguments can stay as they are
 #             datasetLen=len(basinDf)        # Keyword arguments
 #         )
-# # END UNCOMMENT FOR MULTIPLE PRECIP SOURCES
+# # end of uncomment for only AORC        
+#####################################
+## UNCOMMENT BELOW IF DOING MULTIPLE PRECIP SOURCES        
+
+
+
+        basinDf[['aorc_1hr_max', 'aorc_3hr_max', 'aorc_6hr_max', 
+        'nexrad_1hr_max', 'nexrad_3hr_sum', 'nexrad_6hr_sum',
+        'mrms_radar_1hr', 'mrms_radar_3hr', 'mrms_radar_6hr', 'mrms_gauge_1hr', 'mrms_gauge_3hr', 'mrms_gauge_6hr']] = basinDf.apply(
+            get_combined_precip, 
+            # getAorcPrecip_forMasterScript, 
+            axis=1, 
+            args=(guidance_time_interval,), # Positional arguments go here as a tuple
+            statType="mean",               # Keyword arguments can stay as they are
+            datasetLen=len(basinDf)        # Keyword arguments
+        )
+# END UNCOMMENT FOR MULTIPLE PRECIP SOURCES
 # #############################        
         finalDfByLsr = basinDf.copy()
         # print('final df by lsr line 140', finalDfByLsr.head(10))
-        finalDfByLsr[['numUpstream', 'cat_1hr', 'cat_3hr', 'cat_6hr']] = finalDfByLsr.apply(getBasinAttrsUnGrouped, axis=1)
+        # finalDfByLsr[['numUpstream', 'cat_1hr', 'cat_3hr', 'cat_6hr']] = finalDfByLsr.apply(getBasinAttrsUnGrouped, axis=1)
         # finalDfByLsr[['numUpstream', 'minPrecipCat', 'meanPrecipCat', 'maxPrecipCat', 'medianPrecipCat', 'modePrecipCat']] = finalDfByLsr.apply(getBasinAttrsUnGrouped, axis=1)
         # finalDfByLsr = finalDfByLsr[finalDfByLsr.aorcPrecip6hrMean != 0]
         # finalDfByLsr = finalDfByLsr[finalDfByLsr.aorcPrecip6hrMean != ]
@@ -273,8 +325,10 @@ def getAorcPrecip(basinDf, finalDfByLsrOutName, categoryInfoDfOutName, guidance_
         finalDfByLsrNoGeom = finalDfByLsrWithGeom.drop(columns = 'geometry')
         
         
-        finalDfByLsrWithGeom.to_file(shapefilePath)
+        print('saving csv', finalDfByLsrOutName)
         finalDfByLsrNoGeom.to_csv(finalDfByLsrOutName)
+        # print('csv saved saving shapefile', shapefilePath)
+        # finalDfByLsrWithGeom.to_file(shapefilePath)
         # 
         # maxCategory_1 = finalDfByLsr['maxPrecipCat'].max()
         
@@ -351,7 +405,7 @@ date2=202507282359
 # date2=202108010200
 # wfoAr = ["ABQ", "BOI", "BOU", "EKA", "FGZ", "GJT", "HNX", "LKN", "LOX", "MFR", "MSO", "MTR", "OTX", "PDT", "PIH", "PSR", "REV", "RIW", "SGX", "SLC", "STO", "TWC", "VEF"]
 # this below  is the one to use with the csv 
-wfoAr = ["ABQ", "CYS", "BOU", "BOI", "EKA", "FGZ", "GJT", "HNX", "LKN", "LOX", "MFR", "MSO", "MTR", "OTX", "PDT", "PIH", "PSR", "REV", "SGX", "SLC", "STO", "TWC", "VEF"]
+# wfoAr = ["ABQ", "CYS", "BOU", "BOI", "EKA", "FGZ", "GJT", "HNX", "LKN", "LOX", "MFR", "MSO", "MTR", "OTX", "PDT", "PIH", "PSR", "REV", "SGX", "STO", "TWC", "VEF","SLC"]
 # wfoAr = [ 'ABQ', 'BOU', '!GGW', 'REV', 'MFR', '!PQR', 'STO', 'MSO', 'LKN', 'OTX', 'LOX', 'MTR', 'HNX', 'SGX', '!SEW', 'PIH', '!BYZ', 'BOI', 'EKA', 'PDT','TWC', 'PSR', 'SLC', 'VEF', 'FGZ', 'GJT', ]
 # wfoAr = ['GGW', 'PQR', 'SEW', 'BYZ']
 # missingWfoAr = ['GGW', 'PQR', 'SEW', 'BYZ']
@@ -359,7 +413,8 @@ wfoAr = ["ABQ", "CYS", "BOU", "BOI", "EKA", "FGZ", "GJT", "HNX", "LKN", "LOX", "
 # wfoAr=['LOX']
 # wfoAr=['PSR', 'VEF', 'SLC']
 # wfoAr=['GGW']
-# wfoAr=['SLC']
+wfoAr=['SLC']
+# wfoAr=['ABQ','FGZ']
 # wfoAr = ["SLC","VEF","PSR","LOX","HNX","REV","SGX","PDT","BOI","OTX","LKN","PIH","BOU"]
 
 generateNew = True
@@ -403,7 +458,7 @@ dissolvedOutLocation = 'lsrData/masterScriptStaticDissolvedInput_allwfo_2024test
 
 
 # finalDfByLsrOutName = 'masterScriptOut/rowByLSR_2023_to_2025_CSV_test_psr_slc_vef.csv'
-finalDfByLsrOutName = 'masterScriptOut/rowByLSR_2023_to_2025_CSV_test_subset_most.csv'
+finalDfByLsrOutName = 'masterScriptOut/test_broken_abq_fgz.csv'
 finalDfByLsrDissolvedOutName = 'masterScriptOut/rowByLSR_dissolved_allwfo_2024test_buffered_point1deg.csv'
 basinDissolvedShapefileWithPrecipPath = 'masterScriptOut/rowByLSR_dissolved__precip_allwfo_2024test_buffered_point1deg.shp'
 dfForSlopeOutName = 'masterScriptOut/dfForSlope_allwfo_2024test_buffered_point1deg.csv'
@@ -418,7 +473,7 @@ categoryInfoDissolvedDfOutName = 'masterScriptOut/categoryInfo_dissolved_allwfo_
 
 
 # finalDfByLsrOutName = 'masterScriptIn/rowByLSR_PSR_short.csv'
-# dfForSlopeOutName = 'dfForSlope_PSR_short.csv'
+# dfForSlopeOutName = 'dfForSlope_PSR_short.csv'_
 # categoryInfoDfOutName = 'categoryInfo_PSR_debug.csv'
 
 # finalDfByLsrOutName = 'masterScriptIn/rowByLSR_allWfos_2020_to_2022.csv'
@@ -432,7 +487,16 @@ def runScript(lsrCsvPath  = None):
     # the first is just the ffmp basin associated with each LSR. The second is a dissolved basin gf that includes the ffmpb basin dissolved and merged with all upsteram basins
     #these are actually geodataframes. if "generate new" is false, then it's just reading in the shapefile that is in dissolvedOutLocation. if generate new is true, it creates the shapefile that gets saved to dissolvedOutLocation
     print('lsrCsvPath',lsrCsvPath)
+    print('running ged dataframes')
     individualBasinGdf, dissolvedGdf = getDfs(generateNew, lsrCsvPath)
+    individualBasinGdf.to_file('/home/nanette.hosenfeld/code/ffGrib/basinShapefiles/slc_subset_individualBasinGdf.shp')
+    
+    # 1. Plot everything
+    individualBasinGdf.plot(figsize=(10, 10), facecolor='lightblue', edgecolor='blue', alpha=0.6)
+
+    # 2. Save to disk (bbox_inches='tight' prevents the edges from being cut off)
+    plt.savefig('all_basins.png', bbox_inches='tight')
+    plt.close()
     # individualBasinDf, dissolvedDf = getDfs(False)
     # originalIndiv = individualBasinDf.copy()        
     
@@ -440,6 +504,7 @@ def runScript(lsrCsvPath  = None):
     # this runs the script to generate the precip numbers. this is only doing it for dissolved. Need to add individual basins if want that.  
             
     # getAorcPrecip(dissolvedGdf, finalDfByLsrDissolvedOutName, categoryInfoDissolvedDfOutName, guidance_time_interval)       
+    print('getting precip')
     getAorcPrecip(individualBasinGdf, finalDfByLsrOutName, categoryInfoDfOutName, guidance_time_interval)       
     # getAorcPrecipSaveShapefile(dissolvedGdf, basinDissolvedShapefileWithPrecipPath)       
     endTime = time.time()
@@ -447,11 +512,13 @@ def runScript(lsrCsvPath  = None):
     print('exection time', executionTIme)
 
 
-runScript('/home/nanette.hosenfeld/code/ffGrib/lsrData/lsr_202301010000_202507282359.csv')
+# runScript('/home/nanette.hosenfeld/code/ffGrib/lsrData/test_broken_abq_fgz.csv')
+# runScript('/home/nanette.hosenfeld/code/ffGrib/lsrData/lsr_202301010000_202507282359.csv')
 # runScript('/home/nanette.hosenfeld/code/ffGrib/lsrData/lsr_filtered_202301010000_202507282359.csv')
 # runScript('/home/nanette.hosenfeld/code/ffGrib/lsrData/lsr_test_subset_most.csv')
 # runScript('/home/nanette.hosenfeld/code/ffGrib/lsrData/test_slc_vef_psr.csv')
 # runScript('/home/nanette.hosenfeld/code/ffGrib/lsrData/testslc_broken.csv')
+runScript('/home/nanette.hosenfeld/code/ffGrib/lsrData/slc_subset_28.csv')
 # runScript()
 
 # getPrecipForLsrs(lsrCsv):

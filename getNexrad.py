@@ -5,32 +5,77 @@ Created on Thu Sep 15 12:27:31 2022
 
 @author: nanette.hosenfeld
 """
-import tempfile
-import pyart
-import os
-import glob
-import rasterio
-from rasterio.warp import calculate_default_transform, reproject, Resampling
-from rasterio.mask import mask
-from matplotlib import pyplot
-import geopandas as gpd
-import json
-import shapely
-from shapely.geometry import shape, GeometryCollection, MultiPolygon, mapping
-from shapely import wkt
-import numpy
-from getBasinPrecip import formatBasinShapefiles
-from getAORC import getAorcTime
-from shapely.geometry import mapping
-import urllib.request
-import gzip
-import shutil
-import numpy as np
+# import tempfile
+# import pyart
+# import os
+# import glob
+# import rasterio
+# from rasterio.warp import calculate_default_transform, reproject, Resampling
+# from rasterio.mask import mask
+# import matplotlib.pyplot as plt
+# from rasterio.plot import show as rio_show
+# from matplotlib import pyplot
+# import geopandas as gpd
+# import json
+# import shapely
+# from shapely.geometry import shape, GeometryCollection, MultiPolygon, mapping
+# from shapely import wkt
+# import numpy
+# from getBasinPrecip import formatBasinShapefiles
+# from getAORC import getAorcTime
+# from shapely.geometry import mapping
+# import urllib.request
+# import gzip
+# import shutil
+# import numpy as np
+# from datetime import datetime, timedelta
+# import io
+# import tarfile
+# import re
+# import pandas as pd
+# from rasterio.io import MemoryFile
+# from concurrent.futures import ThreadPoolExecutor
+
+# =============================================================================
+# 1. Standard Library Imports
+# =============================================================================
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+import glob
+import gzip
 import io
-import tarfile
+import json
+import os
 import re
-from rasterio.io import MemoryFile
+import shutil
+import tarfile
+import tempfile
+import urllib.request
+
+# =============================================================================
+# 2. Third-Party GIS, Math, and Plotting Packages
+# =============================================================================
+import geopandas as gpd
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import pyart
+import rasterio
+import rasterio.mask  # Explicitly used as rasterio.mask.mask in your code
+from rasterio.plot import show as rio_show
+from rasterio.warp import Resampling, calculate_default_transform, reproject
+import shapely
+from shapely import wkt
+from shapely.geometry import GeometryCollection, MultiPolygon, mapping, shape
+
+# =============================================================================
+# 3. Local Project Modules
+# =============================================================================
+from getAORC import getAorcTime
+from getBasinPrecip import formatBasinShapefiles
+
+NEXRAD_TAR_CACHE = {}
+MRMS_GRIB_CACHE = {}
 
 def getRadar(radarFile):
     # print('get radar radarFile input', radarFile)
@@ -51,13 +96,13 @@ def getRadar(radarFile):
     gatexyz = radar.get_gate_x_y_z(0, edges = True)
     (gatex, gatey, gatez) = gatexyz
     # print('swep',gatexyz)
-    print(numpy.amin(gatex))
-    xmin = numpy.amin(gatex)
-    xmax = numpy.amax(gatex)
-    ymin = numpy.amin(gatey)
-    ymax = numpy.amax(gatey)
-    zmin = numpy.amin(gatez)
-    zmax = numpy.amax(gatez)
+    print(np.amin(gatex))
+    xmin = np.amin(gatex)
+    xmax = np.amax(gatex)
+    ymin = np.amin(gatey)
+    ymax = np.amax(gatey)
+    zmin = np.amin(gatez)
+    zmax = np.amax(gatez)
     # print('xmin', xmin, 'xmax', xmax, 'ymin', ymin, 'ymax', ymax, 'zmin', zmin, 'zmax', zmax)
     # print('making grid')
     grid = pyart.map.grid_from_radars(radar, grid_shape=(41,201,201), grid_limits=((0.,20000),(-100000., 100000),(-100000., 100000)))
@@ -135,72 +180,83 @@ def requestAndStreamSingleDay(reportRadar, day_obj, target_hours, abbrev='DAA'):
     # print('best files', best_files)
 #################################       
 # OG method: just grab the first file that matches the hour and hope for the best. this is what i had before i did the more complex "best file per hour" method below. leaving it here for reference in case i need to revert back for some reasonpraswde 
+    
     print('going to request now', day_obj)
     try:
-        req = urllib.request.Request(googleUrl)
-        with urllib.request.urlopen(req) as response:
-            with tarfile.open(fileobj=response, mode="r|gz") as tar:
-                filesToGrab = []
+        # --- CACHE CHECK ---
+        if googleUrl in NEXRAD_TAR_CACHE:
+            tar_bytes = NEXRAD_TAR_CACHE[googleUrl]
+        else:
+            req = urllib.request.Request(googleUrl)
+            with urllib.request.urlopen(req) as response:
+                tar_bytes = response.read()
+            NEXRAD_TAR_CACHE[googleUrl] = tar_bytes
+        # -------------------
+
+        # Read the tarball out of memory bytes instead of hitting the network stream
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r|gz") as tar:
+            filesToGrab = []
                 
-                for member in tar:
-                    currFileName = member.name
-                    # print('currFileName', currFileName)
-                    splitted = currFileName.split("_")
-                    if len(splitted) < 4:
-                        continue
-                        
-                    dataType = splitted[2]
-                    dataTime = splitted[3]
+            for member in tar:
+                currFileName = member.name
+                # print('currFileName', currFileName)
+                splitted = currFileName.split("_")
+                if len(splitted) < 4:
+                    continue
+                    
+                dataType = splitted[2]
+                dataTime = splitted[3]
 
-                    if abbrev in dataType: 
-                        # print('curr file name', member.name)
-                        # print('found file with correct abbrev', currFileName)
-                        currFileYear = int(dataTime[:4])
-                        currFileMonth = int(dataTime[4:6])
-                        currFileDay = int(dataTime[6:8])
-                        currFileHour = int(dataTime[8:10])
-                        currFileMinute = int(dataTime[10:12])
-                        fileDateTime = datetime(currFileYear, currFileMonth, currFileDay, currFileHour, currFileMinute)
-                        ######### this prevDateTIme is from when was not doing the streaming        
+                if abbrev in dataType: 
+                    # print('curr file name', member.name)
+                    # print('found file with correct abbrev', currFileName)
+                    currFileYear = int(dataTime[:4])
+                    currFileMonth = int(dataTime[4:6])
+                    currFileDay = int(dataTime[6:8])
+                    currFileHour = int(dataTime[8:10])
+                    currFileMinute = int(dataTime[10:12])
+                    fileDateTime = datetime(currFileYear, currFileMonth, currFileDay, currFileHour, currFileMinute)
+                    # print('fileDatetime', fileDateTime)
+                    ######### this prevDateTIme is from when was not doing the streaming        
+                    # if prevDatetime <= fileDateTime <= aftDatetime:
+                    #     filesToGrab.append(member)
+                    #########
+
                         # if prevDatetime <= fileDateTime <= aftDatetime:
-                        #     filesToGrab.append(member)
-                        #########
-
-                            # if prevDatetime <= fileDateTime <= aftDatetime:
-                            # filesToGrab.append(member)
-                            # extracted_file = tar.extractfile(member)
-                            # filesToGrab.append((member, extracted_file, fileDateTime))
-                        # for target_hour in target_hours:
-                        #     diff_seconds = abs((fileDateTime - target_hour).total_seconds())
-                        #     if diff_seconds <1800:  # only consider files within 30 minutes of the target hour
-                        #         if diff_seconds < best_files[target_hour]["diff_seconds"]:
-                        #             print(f"Found a closer file for {target_hour}: {currFileName} (diff: {diff_seconds} seconds)")
-                        for target_hour in target_hours:
-                            # Define the absolute end of this specific hour (e.g., 17:59:59)
-                            target_hour_end = target_hour + timedelta(minutes=59, seconds=59)
+                        # filesToGrab.append(member)
+                        # extracted_file = tar.extractfile(member)
+                        # filesToGrab.append((member, extracted_file, fileDateTime))
+                    # for target_hour in target_hours:
+                    #     diff_seconds = abs((fileDateTime - target_hour).total_seconds())
+                    #     if diff_seconds <1800:  # only consider files within 30 minutes of the target hour
+                    #         if diff_seconds < best_files[target_hour]["diff_seconds"]:
+                    #             print(f"Found a closer file for {target_hour}: {currFileName} (diff: {diff_seconds} seconds)")
+                    for target_hour in target_hours:
+                        # Define the absolute end of this specific hour (e.g., 17:59:59)
+                        target_hour_end = target_hour + timedelta(minutes=59, seconds=59)
+                        
+                        # 1. Strictly bound it: The file MUST fall within this specific hour
+                        if target_hour <= fileDateTime <= target_hour_end:
                             
-                            # 1. Strictly bound it: The file MUST fall within this specific hour
-                            if target_hour <= fileDateTime <= target_hour_end:
-                                
-                                # 2. Calculate how far the file is from the very end of the hour
-                                diff_seconds = (target_hour_end - fileDateTime).total_seconds()
-                                
-                                # 3. Keep the file with the SMALLEST diff_seconds (the latest one in the hour)
-                                if diff_seconds <900:  # only consider files within 30 minutes of the target hour
-                                    if diff_seconds < best_files[target_hour]["diff_seconds"]:
-                                        # Optional: You can still enforce your 30-minute rule if you want to ensure 
-                                        # the scan happened in the bottom half of the hour (diff_seconds < 1800)
-                                        
-                                        print(f"Found latest file for {target_hour}: {currFileName} ({diff_seconds}s from end of hour)")
-                                        extracted_file = tar.extractfile(member)
-                                        if extracted_file:
-                                            #this is where actuall load the data
-                                            fileBytes = extracted_file.read()
-                                            # Update our "best found" dictionary
-                                            best_files[target_hour]["diff_seconds"] = diff_seconds
-                                            best_files[target_hour]["memory_file"] = io.BytesIO(fileBytes)
-                                            best_files[target_hour]["name"] = currFileName
-                                    break  # no need to check other target hours once we've found a match
+                            # 2. Calculate how far the file is from the very end of the hour
+                            diff_seconds = (target_hour_end - fileDateTime).total_seconds()
+                            
+                            # 3. Keep the file with the SMALLEST diff_seconds (the latest one in the hour)
+                            if diff_seconds <900:  # only consider files within 30 minutes of the target hour
+                                if diff_seconds < best_files[target_hour]["diff_seconds"]:
+                                    # Optional: You can still enforce your 30-minute rule if you want to ensure 
+                                    # the scan happened in the bottom half of the hour (diff_seconds < 1800)
+                                    
+                                    print(f"Found latest file for {target_hour}: {currFileName} ({diff_seconds}s from end of hour)")
+                                    extracted_file = tar.extractfile(member)
+                                    if extracted_file:
+                                        #this is where actuall load the data
+                                        fileBytes = extracted_file.read()
+                                        # Update our "best found" dictionary
+                                        best_files[target_hour]["diff_seconds"] = diff_seconds
+                                        best_files[target_hour]["memory_file"] = io.BytesIO(fileBytes)
+                                        best_files[target_hour]["name"] = currFileName
+                                break  # no need to check other target hours once we've found a match
                     # else:
                         # print(f'{abbrev} not found in {dataType} for file {currFileName}')
                 # if len(filesToGrab) > 0:
@@ -213,7 +269,7 @@ def requestAndStreamSingleDay(reportRadar, day_obj, target_hours, abbrev='DAA'):
                 # else:
                 #     print("No radar file found in that time window.")
                 #     return None
-        print('best files', best_files)
+        # print('best files', best_files)
         # this just filters hou hours that nhave no data
         for target_hr in target_hours:
             if target_hours is None:
@@ -231,7 +287,28 @@ def requestAndStreamSingleDay(reportRadar, day_obj, target_hours, abbrev='DAA'):
     print('returning found files from the stream single day functions', len(found_files))
     return found_files
 
-
+def get_lsr_window_bounds(df, time_col, windowSize_hours):
+    #window edge is if it is the beginning or the end of the window
+    datetimes = pd.to_datetime(df[time_col])
+    deltaHours = windowSize_hours/2
+    delta = pd.Timedelta(hours=deltaHours)
+    # reportSplit = re.split('-|T|:|Z', validTime)
+    start_times = datetimes - delta
+    end_times = datetimes + delta
+    
+    return start_times, end_times
+    reportYear, reportMonthStr, reportDayStr = reportSplit[0], reportSplit[1], reportSplit[2]
+    reportHour, reportMinute, reportSecond = int(reportSplit[3]), int(reportSplit[4]), int(reportSplit[5])
+    reportDatetime = datetime(int(reportYear), int(reportMonthStr), int(reportDayStr), reportHour, reportMinute, reportSecond)
+    if windowEdge == 'start':
+        targetDatetime = reportDatetime - timedelta(hours=deltaHours)
+        return targetDatetime
+    elif windowEdge == 'end':
+        targetDatetime = reportDatetime + timedelta(hours=deltaHours)
+        return targetDatetime
+    else:
+        print('window edge should be start or end')
+        return None
 
 def get_report_L3_data_stream(validTime, reportLat, reportLon, abbrev='DAA'):
     """
@@ -257,6 +334,7 @@ def get_report_L3_data_stream(validTime, reportLat, reportLon, abbrev='DAA'):
 
     # 3. Build Google URL
     googleUrl = f"https://storage.googleapis.com/gcp-public-data-nexrad-l3/{reportYear}/{reportMonthStr}/{reportDayStr}/{reportRadar}/NWS_NEXRAD_NXL3_{reportRadar}_{datestart}_{dateend}.tar.gz"
+    print('google URL', googleUrl)
 
     # 4. Set up the time window (-20 mins to +20 mins)
     reportDatetime = datetime(int(reportYear), int(reportMonthStr), int(reportDayStr), reportHour, reportMinute, reportSecond)
@@ -304,7 +382,6 @@ def get_report_L3_data_stream(validTime, reportLat, reportLon, abbrev='DAA'):
 
     # Sort the master list chronologically just to be safe
     allExtractedFiles.sort(key=lambda x: x['target_hour'])
-    print('allExtractedFiles', allExtractedFiles)
 
     return allExtractedFiles, target_hours
 
@@ -425,7 +502,7 @@ def getBasinPrecip(radarFile, abbrev):
         out_imageRfcBasin, out_transformRfcBasin = rasterio.mask.mask(src, reportBasinGeometry, crop=True, all_touched=True)
         out_metaRfcBasin = src.meta  
         
-    noNan = numpy.nan_to_num(out_imageRfcBasin)    
+    noNan = np.nan_to_num(out_imageRfcBasin)    
         
     out_metaRfcBasin.update({"driver": "GTiff",
                      "height": noNan.shape[1],
@@ -435,14 +512,14 @@ def getBasinPrecip(radarFile, abbrev):
       
     # print('this array', noNan[0])
     noNanAr = noNan
-    basinMax = numpy.max(noNan)
-    basinAvg = numpy.average(noNan)
-    basinMedian = numpy.median(noNan)
-    basinMean = numpy.mean(noNan)
-    basinSum = numpy.sum(noNan)
-    basinSumNan = numpy.sum(out_imageRfcBasin)
-    # basinMean = numpy.mean(noNan)
-    basinHist = numpy.histogram(noNan)
+    basinMax = np.max(noNan)
+    basinAvg = np.average(noNan)
+    basinMedian = np.median(noNan)
+    basinMean = np.mean(noNan)
+    basinSum = np.sum(noNan)
+    basinSumNan = np.sum(out_imageRfcBasin)
+    # basinMean = np.mean(noNan)
+    basinHist = np.histogram(noNan)
     # tifFileName = f"RFCBasinOutput{radarFile}.tif"
     radName = radarFile.split("_")
     # tifFileName = "./outTifs/RFCBasinOuptut.tif"
@@ -583,7 +660,7 @@ def getBasinPrecipNewer(radarFile, abbrev, reportBasinGeometry):
         out_imageRfcBasin, out_transformRfcBasin = rasterio.mask.mask(src, reportBasinGeometry, crop=True, all_touched=True)
         out_metaRfcBasin = src.meta  
         
-    noNan = numpy.nan_to_num(out_imageRfcBasin)    
+    noNan = np.nan_to_num(out_imageRfcBasin)    
         
     out_metaRfcBasin.update({"driver": "GTiff",
                      "height": noNan.shape[1],
@@ -594,14 +671,14 @@ def getBasinPrecipNewer(radarFile, abbrev, reportBasinGeometry):
     # print('this array', noNan[0])
     
     noNanAr = noNan
-    basinMax = numpy.max(noNan)
-    basinAvg = numpy.average(noNan)
-    basinMedian = numpy.median(noNan)
-    basinMean = numpy.mean(noNan)
-    basinSum = numpy.sum(noNan)
-    basinSumNan = numpy.sum(out_imageRfcBasin)
-    # basinMean = numpy.mean(noNan)
-    basinHist = numpy.histogram(noNan)
+    basinMax = np.max(noNan)
+    basinAvg = np.average(noNan)
+    basinMedian = np.median(noNan)
+    basinMean = np.mean(noNan)
+    basinSum = np.sum(noNan)
+    basinSumNan = np.sum(out_imageRfcBasin)
+    # basinMean = np.mean(noNan)
+    basinHist = np.histogram(noNan)
     # tifFileName = f"RFCBasinOutput{radarFile}.tif"
     radName = radarFile.split("_")
     # tifFileName = "./outTifs/RFCBasinOuptut.tif"
@@ -627,62 +704,115 @@ def getBasinPrecipNewer(radarFile, abbrev, reportBasinGeometry):
     # print(radar.fields[field]['data'])
     # pyart.graph.RadarMapDisplay(radar)    
 
-def handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini(radar_files_list,target_hours, basinGeometry):
+def handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini(radar_files_list,target_hours, basinGeometry, lsrId):
                 
-    print('in handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini')
+    print('in handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini', lsrId, 'should have lsrId')
     radar_1hr_max = None
     radar_1hr_mean = None
-    print('radar_files_listradar_files_list', radar_files_list)
+    # print('radar_files_listradar_files_list', radar_files_list)
+    hourlyPrecipArray = []
+    hourlyFilenameArray = []
 
         
     # 2. Loop through the 12 hours one file at a time
     for file_info in radar_files_list:
+        print('file infooooooo', file_info)
         print('processing file', file_info['name'], 'for target hour', file_info['target_hour'])
         single_hour_stream = file_info['memory_file']
+        radar_file_name =  file_info['name']
 
-        print('single_hour_stream', single_hour_stream)
+        # print('single_hour_stream', single_hour_stream)
         
         # CRUCIAL: Rewind the virtual tape before handing it to Py-ART!
         single_hour_stream.seek(0)
         # print('single_hour_stream.seek(0)', single_hour_stream.seek(0))
         
         # 3. Calculate stats for THIS specific hour completely in RAM
-        print('going into the getBasinPrecipNewestGemini function for this file')
-        radar_stats = getBasinPrecipNewestGemini(single_hour_stream, basinGeometry)
+        # print('going into the getBasinPrecipNewestGemini function for this file')
+        radar_stats = getBasinPrecipNewestGemini(single_hour_stream, basinGeometry, lsrId, radar_file_name)
         currMax = radar_stats['radarMax']
         currMean = radar_stats['radarMean']
+        currFileName = file_info['name']
         print(f"Stats for {file_info['name']}: {radar_stats}")
         print('curr max', currMax)
         print('')
+        hourlyPrecipArray.append(currMax)
+        hourlyFilenameArray.append(currFileName)
 
         
-        # 4. If this hour is heavier than our previous record, update our peak variables!
-        if currMax is not None:
-            if radar_1hr_max is None or currMax > radar_1hr_max:
-                radar_1hr_max = currMax
-                radar_1hr_mean = currMean  # Keep the mean corresponding to the max
-                print(f"New 1-hr max found: {radar_1hr_max} with mean {radar_1hr_mean} from file {file_info['name']}")
-        else:
-            print(f"No valid radar data found in file {file_info['name']}. Skipping.")
-    return {'radarMax': radar_1hr_max, 'radarMean': radar_1hr_mean}
-def getBasinPrecipNewestGemini(radarFile, reportBasinGeometry):
+    if not hourlyPrecipArray:
+        print("No precipitation data found.")
+        return None
+
+    # 2. Find the highest single hour value and its index position
+    max_1hr_value = max(hourlyPrecipArray)
+    max_idx = hourlyPrecipArray.index(max_1hr_value)
+    max_1hr_time = hourlyFilenameArray[max_idx]
+    
+    print(f"Peak 1-hour precip is {max_1hr_value} at index {max_idx} ({max_1hr_time})")
+
+    # 3. Sum the 3-hour window: 1 hour before, the max hour, 1 hour after
+    # Index range needed: from (max_idx - 1) to (max_idx + 1)
+    precip_3hr_sum = 0
+    for i in range(max_idx - 1, max_idx + 2):
+        if 0 <= i < len(hourlyPrecipArray):  # Keeps it safely inside the 0-11 index bounds
+            precip_3hr_sum += hourlyPrecipArray[i]
+
+    # 4. Sum the 6-hour window: 2 hours before, the max hour, 3 hours after
+    # Index range needed: from (max_idx - 2) to (max_idx + 3)
+    precip_6hr_sum = 0
+    for i in range(max_idx - 2, max_idx + 4):  # range stop is exclusive, so +4 checks up to +3
+        if 0 <= i < len(hourlyPrecipArray):  # Keeps it safely inside the 0-11 index bounds
+            precip_6hr_sum += hourlyPrecipArray[i]
+
+    # 5. Return all calculations
+    return {
+        "max_1hr_value": max_1hr_value,
+        "max_1hr_time": max_1hr_time,
+        "precip_3hr_sum": precip_3hr_sum,
+        "precip_6hr_sum": precip_6hr_sum
+    }
+def getBasinPrecipNewestGemini(radarFile, reportBasinGeometry, lsrId, radar_file_name):
     print('\n--- In getBasinPrecipNewestGemini ---')
+    print('lsr ID in the aove', lsrId)
     
     # 1. Read directly from the BytesIO stream
+    print('about to fail here', radarFile)
     radar = pyart.io.read_nexrad_level3(radarFile)
     fieldKeys = list(radar.fields)
     field = fieldKeys[0]
 
-    # 2. CRITICAL FIX: 2D Gridding Parameters!
-    # Lower Z-limits to surface level (0 to 2000m) and set a Radius of Influence (roi) 
-    # so Py-ART actually captures the sparse Level 3 gates.
+    # --- NEW DYNAMIC GRID LIMITS ---
+    # Find the radar center point
+    radar_lat = radar.latitude['data'][0]
+    radar_lon = radar.longitude['data'][0]
+    
+    # Extract the bounding box of your basin polygon (in degrees lat/lon)
+    minx, miny, maxx, maxy = reportBasinGeometry.bounds
+    
+    # Convert the degrees difference to approximate meters relative to the radar
+    lat_to_meters = 111000
+    lon_to_meters = 111000 * np.cos(np.radians(radar_lat))
+    
+    y_min = (miny - radar_lat) * lat_to_meters - 15000  # Adding a 15km safety buffer
+    y_max = (maxy - radar_lat) * lat_to_meters + 15000
+    x_min = (minx - radar_lon) * lon_to_meters - 15000
+    x_max = (maxx - radar_lon) * lon_to_meters + 15000
+
+    # 2. Optimized localized gridding
+    # grid = pyart.map.grid_from_radars(
+    #     radar, 
+    #     grid_shape=(1, 150, 150), # We can lower the shape dimension since the bounding box is small
+    #     grid_limits=((0., 2000.), (y_min, y_max), (x_min, x_max)),
+    #     roi_func='constant', 
+    #     constant_roi=5000.0,
+    #     gridding_algo='map_gates_to_grid'
+    # )
+
     grid = pyart.map.grid_from_radars(
         radar, 
         grid_shape=(1, 500, 500), 
-        grid_limits=((0., 2000.), (-400000., 400000.), (-400000., 400000.)),
-        roi_func='constant', 
-        constant_roi=5000.0,
-        gridding_algo='map_gates_to_grid' # previous time 266.2960844039917
+        grid_limits=((0., 10000.), (-400000., 400000.), (-400000., 400000.))
     )
     
     # 3. Use Python's built-in tempfile generator
@@ -722,26 +852,76 @@ def getBasinPrecipNewestGemini(radarFile, reportBasinGeometry):
         # 6. Mask with Basin Geometry
         if isinstance(reportBasinGeometry, shapely.geometry.polygon.Polygon):
             reportBasinGeometry = shapely.geometry.MultiPolygon([reportBasinGeometry])
-
-        with rasterio.open(dst_file) as src:
-            out_image, out_transform = rasterio.mask.mask(src, [mapping(reportBasinGeometry)], crop=True, all_touched=True)
+        
+        try:
+            with rasterio.open(dst_file) as src:
+                out_image, out_transform = rasterio.mask.mask(src, [mapping(reportBasinGeometry)], crop=True, all_touched=True)
+                
+            # 7. Safe Statistics Calculation
+            # Convert all NaNs to 0.0 first so they don't break our > 0 logic
+            out_image = np.nan_to_num(out_image, nan=0.0)
             
-        # 7. Safe Statistics Calculation
-        # Convert all NaNs to 0.0 first so they don't break our > 0 logic
-        out_image = np.nan_to_num(out_image, nan=0.0)
-        
-        # Only keep pixels with actual precipitation (>0)
-        valid_pixels = out_image[out_image > 0]
-        
-        print(f"Max pixel in CROPPED basin: {np.max(out_image)}")
-        print(f"Total valid rain pixels (>0): {len(valid_pixels)}")
-        
-        if len(valid_pixels) > 0:
-            basinMean = np.mean(valid_pixels)
-            basinMax = np.max(valid_pixels)
-        else:
-            basinMean = 0.0
-            basinMax = 0.0
+            # Only keep pixels with actual precipitation (>0)
+            valid_pixels = out_image[out_image > 0]
+            
+            print(f"Max pixel in CROPPED basin: {np.max(out_image)}")
+            print(f"Total valid rain pixels (>0): {len(valid_pixels)}")
+            
+            if len(valid_pixels) > 0:
+                basinMean = np.mean(valid_pixels)
+                basinMax = np.max(valid_pixels)
+            else:
+                basinMean = 0.0
+                basinMax = 0.0
+            try:
+                fig, ax = plt.subplots(figsize=(10, 10))
+                
+                # 1. Plot the reprojected radar raster grid (in EPSG:4326)
+                with rasterio.open(dst_file) as src_debug:
+                    rio_show(src_debug, ax=ax, cmap='viridis', title=f"Mismatch: File vs Basin")
+                
+                # 2. Overlay your basin geometry outline in a bold color
+                gpd.GeoSeries([reportBasinGeometry]).plot(ax=ax, facecolor='none', edgecolor='red', linewidth=2, label='Basin')
+                
+                # 3. Save to a dedicated debug folder so the script doesn't freeze
+                os.makedirs('debug_plots/success', exist_ok=True)
+                # Clean up the filename to make it easy to find
+                clean_name = os.path.basename(radarFile) if isinstance(radarFile, str) else "streamed_radar"
+                plot_path = f"debug_plots/success/mismatch_{clean_name}_{lsrId}_{radar_file_name}.png"
+                
+                plt.savefig(plot_path, bbox_inches='tight')
+                plt.close(fig)
+                print(f"📸 Diagnostic plot successfully saved to: {plot_path}")
+            except Exception as plot_err:
+                print(f"Could not generate debug plot: {plot_err}")
+            # --- VISUAL DEBUGGER END ---
+        except ValueError as e:
+            # --- VISUAL DEBUGGER START ---
+            
+            
+            print(f"⚠️ Overlap error caught. Generating diagnostic plot...")
+            try:
+                fig, ax = plt.subplots(figsize=(10, 10))
+                
+                # 1. Plot the reprojected radar raster grid (in EPSG:4326)
+                with rasterio.open(dst_file) as src_debug:
+                    rio_show(src_debug, ax=ax, cmap='viridis', title=f"Mismatch: File vs Basin")
+                
+                # 2. Overlay your basin geometry outline in a bold color
+                gpd.GeoSeries([reportBasinGeometry]).plot(ax=ax, facecolor='none', edgecolor='red', linewidth=2, label='Basin')
+                
+                # 3. Save to a dedicated debug folder so the script doesn't freeze
+                os.makedirs('debug_plots/fail', exist_ok=True)
+                # Clean up the filename to make it easy to find
+                clean_name = os.path.basename(radarFile) if isinstance(radarFile, str) else "streamed_radar"
+                plot_path = f"debug_plots/fail/mismatch_{clean_name}_{lsrId}_{radar_file_name}.png"
+                
+                plt.savefig(plot_path, bbox_inches='tight')
+                plt.close(fig)
+                print(f"📸 Diagnostic plot successfully saved to: {plot_path}")
+            except Exception as plot_err:
+                print(f"Could not generate debug plot: {plot_err}")
+            # --- VISUAL DEBUGGER END ---
             
     finally:
         # 8. Clean up temp files safely
@@ -812,8 +992,8 @@ def getBasinPrecipNewerGemini_prestreaming(radarFile, reportBasinGeometry):
     valid_pixels = out_image[(out_image > 0) & (out_image != src.nodata)]
     
     if len(valid_pixels) > 0:
-        basinMean = numpy.mean(valid_pixels)
-        basinMax = numpy.max(valid_pixels)
+        basinMean = np.mean(valid_pixels)
+        basinMax = np.max(valid_pixels)
     else:
         basinMean = 0
         basinMax = 0
@@ -824,6 +1004,91 @@ def getBasinPrecipNewerGemini_prestreaming(radarFile, reportBasinGeometry):
 
     # Return the mean and max so you can compare directly with AORC
     return {'radarMean': basinMean, 'radarMax': basinMax}
+
+def get_mrms_accumulations(valid_time_str, basinGeometry, product, lsrId):
+    """
+    Downloads and computes 1-hr, 3-hr, and 6-hr MRMS max accumulation values 
+    completely in-memory and in parallel.
+    
+    Windows relative to peak time:
+      1-hr: Peak hour [0]
+      3-hr: [-1, 0, +1]
+      6-hr: [-2, -1, 0, +1, +2, +3]
+    """
+    if not valid_time_str:
+        return None, None, None
+
+    dt_center = datetime.strptime(valid_time_str, "%Y-%m-%dT%H:%M:%SZ")
+    
+    # Define the 6 hourly offsets we need to download
+    hour_offsets = [-2, -1, 0, 1, 2, 3]
+    
+    # Standardize geometry to MultiPolygon as your original code did
+    if isinstance(basinGeometry, shapely.geometry.polygon.Polygon):
+        basinGeometry = shapely.geometry.MultiPolygon([basinGeometry])
+    geom_mapping = [mapping(basinGeometry)]
+
+    # Worker function to download and crop a single hour in memory
+    def fetch_hour_grid(offset):
+        dt = dt_center + timedelta(hours=offset)
+        y, m, d, h = dt.strftime("%Y"), dt.strftime("%m"), dt.strftime("%d"), dt.strftime("%H")
+        filename = f"{product}_00.00_{y}{m}{d}-{h}0000.grib2.gz"
+        url = f"https://mtarchive.geol.iastate.edu/{y}/{m}/{d}/mrms/ncep/{product}/{filename}"
+        
+        try:
+            # --- CACHE CHECK ---
+            if url in MRMS_GRIB_CACHE:
+                grib_bytes = MRMS_GRIB_CACHE[url]
+            else:
+                # Download and decompress only if missing from cache
+                with urllib.request.urlopen(url, timeout=10) as response:
+                    compressed_bytes = response.read()
+                with gzip.GzipFile(fileobj=io.BytesIO(compressed_bytes)) as gz:
+                    grib_bytes = gz.read()
+                MRMS_GRIB_CACHE[url] = grib_bytes
+            # -------------------
+            
+            # Read and mask GRIB completely out of virtual memory
+            with rasterio.MemoryFile(grib_bytes) as memfile:
+                with memfile.open() as src:
+                    out_image, _ = rasterio.mask.mask(src, geom_mapping, crop=True, all_touched=True)
+                    grid = out_image[0]
+                    grid[grid < 0] = 0.0
+                    return offset, grid
+        except Exception as e:
+            print(f"MRMS download failed for offset {offset} ({y}-{m}-{d} {h}Z): {e}")
+            return offset, None
+
+    # Execute all 6 network downloads concurrently in parallel threads
+    grid_dict = {}
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        results = executor.map(fetch_hour_grid, hour_offsets)
+        for offset, grid in results:
+            grid_dict[offset] = grid
+
+    # Verify we got at least the center peak hour to proceed
+    if grid_dict.get(0) is None:
+        print(f"Critical Error: Base peak hour (offset 0) missing for MRMS {product}.")
+        return None, None, None
+
+    # Get a reference grid shape to handle missing hours gracefully
+    grid_shape = grid_dict[0].shape
+    for offset in hour_offsets:
+        if grid_dict[offset] is None:
+            grid_dict[offset] = np.zeros(grid_shape) # Fallback to zeros if an hour failed
+
+    # --- 1-Hour Calculation ---
+    mrms_1hr_max = round(np.max(grid_dict[0]) / 25.4, 4)
+
+    # --- 3-Hour Accumulation --- (Hours: -1, 0, 1)
+    grid_3hr = grid_dict[-1] + grid_dict[0] + grid_dict[1]
+    mrms_3hr_max = round(np.max(grid_3hr) / 25.4, 4)
+
+    # --- 6-Hour Accumulation --- (Hours: -2, -1, 0, 1, 2, 3)
+    grid_6hr = sum(grid_dict[offset] for offset in hour_offsets)
+    mrms_6hr_max = round(np.max(grid_6hr) / 25.4, 4)
+
+    return mrms_1hr_max, mrms_3hr_max, mrms_6hr_max
 
 def get_mrms_1hr_max(valid_time_str, basinGeometry, product):
     """

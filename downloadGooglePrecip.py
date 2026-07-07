@@ -40,7 +40,47 @@ def runcmd(cmd, verbose = False, *args, **kwargs):
         print(std_out.strip(), std_err)
     pass
 
-def getRelevantRadar(lat,lon):
+def getRelevantRadar_fullDf(lsr_df):
+    radar_gdf = gpd.read_file('radarCoverageShp/radarCoverageID.gpkg')
+    radar_gdf_projected = radar_gdf.to_crs(epsg=3857)
+    lsr_gdf = gpd.GeoDataFrame(lsr_df, geometry=gpd.points_from_xy(lsr_df['lsrLon'], lsr_df['lsrLat']), crs='EPSG:4326')
+    lsr_gdf_projected = lsr_gdf.to_crs(epsg=3857)
+    # nearest_indices = radar_gdf_projected.sindex.nearest(lsr_gdf_projected.geometry, return_all=False)
+    matched_gdf = gpd.sjoin_nearest(lsr_gdf_projected, radar_gdf_projected, how='left', distance_col = 'distance_to_radar')
+    print('nearest_indices', matched_gdf)
+    lsr_df['nearest_radar'] = matched_gdf['CSITEICAO']
+    # lsr_df['nearest_radar'] = radar_gdf.iloc[nearest_indices]['CSITEICAO'].values
+    return lsr_df
+
+def getRelevantRadar(lat, lon):
+    floodPoint = Point(lon, lat)
+    
+    # Fast bounding box load
+    gdf = gpd.read_file('radarCoverageShp/radarCoverageID.gpkg', bbox=floodPoint.buffer(1))
+    if gdf.empty:
+        return None
+        
+    # STEP 1: Keep ONLY the radars whose range rings actually contain the point
+    valid_coverage = gdf[gdf.contains(floodPoint)].copy()
+    
+    if valid_coverage.empty:
+        print(f"⚠️ Point ({lat}, {lon}) is completely outside all radar range rings.")
+        return None
+
+    # STEP 2: Project survivors to EPSG:3857 to find the closest physical tower
+    valid_projected = valid_coverage.to_crs(epsg=3857)
+    projected_point = gpd.GeoSeries([floodPoint], crs='EPSG:4326').to_crs(epsg=3857).iloc[0]
+
+    # Measure to the centroids of only the overlapping candidates
+    distances = valid_projected.geometry.centroid.distance(projected_point)
+    closest_polygon = valid_coverage.loc[distances.idxmin()]
+
+    if 'CSITEICAO' in closest_polygon and closest_polygon['CSITEICAO'] is not None:
+        print(f"🎯 Point matches inside {closest_polygon['CSITEICAO']} footprint (closest tower).")
+        return closest_polygon['CSITEICAO']
+    return None
+
+def getRelevantRadar_bad(lat,lon):
     print('in getting relevant radar for lat', lat, 'lon', lon)
     # gdf_all = gpd.read_file('radarCoverageShp/radarCoverageID.geojson')
     
