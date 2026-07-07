@@ -77,6 +77,19 @@ from getBasinPrecip import formatBasinShapefiles
 NEXRAD_TAR_CACHE = {}
 MRMS_GRIB_CACHE = {}
 
+# Disk-backed cache dir for raw NEXRAD L3 day tarballs. Persists across
+# reports, runs, and crashes -- unlike NEXRAD_TAR_CACHE above, which only
+# lives for one process and is re-populated from scratch every run.
+# We keep NEXRAD_TAR_CACHE too as a first-check layer to avoid even a local
+# disk read when the same (radar, day) is hit twice in one process.
+RAW_TAR_CACHE_DIR = "googleCloudRadarData/raw_gz_cache"
+
+
+def _raw_tar_cache_path(reportRadar, day_obj):
+    radar_dir = os.path.join(RAW_TAR_CACHE_DIR, reportRadar)
+    os.makedirs(radar_dir, exist_ok=True)
+    return os.path.join(radar_dir, f"{day_obj.strftime('%Y%m%d')}.tar.gz")
+
 def getRadar(radarFile):
     # print('get radar radarFile input', radarFile)
     tifPath = radarFile.split('.')[0]
@@ -184,12 +197,33 @@ def requestAndStreamSingleDay(reportRadar, day_obj, target_hours, abbrev='DAA'):
     print('going to request now', day_obj)
     try:
         # --- CACHE CHECK ---
+        # Layer 1: in-process dict -- avoids even a disk read if this exact
+        # (radar, day) was already touched earlier in this same run.
         if googleUrl in NEXRAD_TAR_CACHE:
             tar_bytes = NEXRAD_TAR_CACHE[googleUrl]
         else:
-            req = urllib.request.Request(googleUrl)
-            with urllib.request.urlopen(req) as response:
-                tar_bytes = response.read()
+            # Layer 2: disk cache -- persists across reports, runs, and
+            # crashes. This is the fix for the 27-hour runtime: previously
+            # every report re-downloaded the full day tarball even if a
+            # prior report (in a prior run) already pulled the same
+            # (radar, day).
+            raw_cache_path = _raw_tar_cache_path(reportRadar, day_obj)
+            if os.path.exists(raw_cache_path) and os.path.getsize(raw_cache_path) > 0:
+                print(f"[disk cache hit] {raw_cache_path}")
+                with open(raw_cache_path, "rb") as f:
+                    tar_bytes = f.read()
+            else:
+                print(f"[disk cache miss] downloading {googleUrl}")
+                req = urllib.request.Request(googleUrl)
+                with urllib.request.urlopen(req) as response:
+                    tar_bytes = response.read()
+                # Write atomically: download to a .partial name, then rename,
+                # so a crash mid-download never leaves a corrupt cache file
+                # that looks valid on the next run.
+                tmp_path = raw_cache_path + ".partial"
+                with open(tmp_path, "wb") as f:
+                    f.write(tar_bytes)
+                os.replace(tmp_path, raw_cache_path)
             NEXRAD_TAR_CACHE[googleUrl] = tar_bytes
         # -------------------
 
@@ -704,7 +738,7 @@ def getBasinPrecipNewer(radarFile, abbrev, reportBasinGeometry):
     # print(radar.fields[field]['data'])
     # pyart.graph.RadarMapDisplay(radar)    
 
-def handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini(radar_files_list,target_hours, basinGeometry, lsrId):
+def handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini(radar_files_list, target_hours, basinGeometry, lsrId, save_debug_plots=False):
                 
     print('in handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini', lsrId, 'should have lsrId')
     radar_1hr_max = None
@@ -729,7 +763,7 @@ def handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini(radar_files_list,target
         
         # 3. Calculate stats for THIS specific hour completely in RAM
         # print('going into the getBasinPrecipNewestGemini function for this file')
-        radar_stats = getBasinPrecipNewestGemini(single_hour_stream, basinGeometry, lsrId, radar_file_name)
+        radar_stats = getBasinPrecipNewestGemini(single_hour_stream, basinGeometry, lsrId, radar_file_name, save_debug_plots=save_debug_plots)
         currMax = radar_stats['radarMax']
         currMean = radar_stats['radarMean']
         currFileName = file_info['name']
@@ -772,12 +806,12 @@ def handleRadarMemoryFilesFOr_getBasinPrecipNewestGemini(radar_files_list,target
         "precip_3hr_sum": precip_3hr_sum,
         "precip_6hr_sum": precip_6hr_sum
     }
-def getBasinPrecipNewestGemini(radarFile, reportBasinGeometry, lsrId, radar_file_name):
+def getBasinPrecipNewestGemini(radarFile, reportBasinGeometry, lsrId, radar_file_name, save_debug_plots=False):
     print('\n--- In getBasinPrecipNewestGemini ---')
     print('lsr ID in the aove', lsrId)
     
     # 1. Read directly from the BytesIO stream
-    print('about to fail here', radarFile)
+    # 1. Read directly from the BytesIO stream
     radar = pyart.io.read_nexrad_level3(radarFile)
     fieldKeys = list(radar.fields)
     field = fieldKeys[0]
@@ -873,55 +907,58 @@ def getBasinPrecipNewestGemini(radarFile, reportBasinGeometry, lsrId, radar_file
             else:
                 basinMean = 0.0
                 basinMax = 0.0
-            try:
-                fig, ax = plt.subplots(figsize=(10, 10))
-                
-                # 1. Plot the reprojected radar raster grid (in EPSG:4326)
-                with rasterio.open(dst_file) as src_debug:
-                    rio_show(src_debug, ax=ax, cmap='viridis', title=f"Mismatch: File vs Basin")
-                
-                # 2. Overlay your basin geometry outline in a bold color
-                gpd.GeoSeries([reportBasinGeometry]).plot(ax=ax, facecolor='none', edgecolor='red', linewidth=2, label='Basin')
-                
-                # 3. Save to a dedicated debug folder so the script doesn't freeze
-                os.makedirs('debug_plots/success', exist_ok=True)
-                # Clean up the filename to make it easy to find
-                clean_name = os.path.basename(radarFile) if isinstance(radarFile, str) else "streamed_radar"
-                plot_path = f"debug_plots/success/mismatch_{clean_name}_{lsrId}_{radar_file_name}.png"
-                
-                plt.savefig(plot_path, bbox_inches='tight')
-                plt.close(fig)
-                print(f"📸 Diagnostic plot successfully saved to: {plot_path}")
-            except Exception as plot_err:
-                print(f"Could not generate debug plot: {plot_err}")
-            # --- VISUAL DEBUGGER END ---
+            if save_debug_plots:
+                try:
+                    fig, ax = plt.subplots(figsize=(10, 10))
+
+                    # 1. Plot the reprojected radar raster grid (in EPSG:4326)
+                    with rasterio.open(dst_file) as src_debug:
+                        rio_show(src_debug, ax=ax, cmap='viridis', title=f"Mismatch: File vs Basin")
+
+                    # 2. Overlay your basin geometry outline in a bold color
+                    gpd.GeoSeries([reportBasinGeometry]).plot(ax=ax, facecolor='none', edgecolor='red', linewidth=2, label='Basin')
+
+                    # 3. Save to a dedicated debug folder so the script doesn't freeze
+                    os.makedirs('debug_plots/success', exist_ok=True)
+                    # Clean up the filename to make it easy to find
+                    clean_name = os.path.basename(radarFile) if isinstance(radarFile, str) else "streamed_radar"
+                    plot_path = f"debug_plots/success/mismatch_{clean_name}_{lsrId}_{radar_file_name}.png"
+
+                    plt.savefig(plot_path, bbox_inches='tight')
+                    plt.close(fig)
+                    print(f"📸 Diagnostic plot successfully saved to: {plot_path}")
+                except Exception as plot_err:
+                    print(f"Could not generate debug plot: {plot_err}")
+            # --- VISUAL DEBUGGER END (gated behind save_debug_plots) ---
         except ValueError as e:
             # --- VISUAL DEBUGGER START ---
             
             
-            print(f"⚠️ Overlap error caught. Generating diagnostic plot...")
-            try:
-                fig, ax = plt.subplots(figsize=(10, 10))
-                
-                # 1. Plot the reprojected radar raster grid (in EPSG:4326)
-                with rasterio.open(dst_file) as src_debug:
-                    rio_show(src_debug, ax=ax, cmap='viridis', title=f"Mismatch: File vs Basin")
-                
-                # 2. Overlay your basin geometry outline in a bold color
-                gpd.GeoSeries([reportBasinGeometry]).plot(ax=ax, facecolor='none', edgecolor='red', linewidth=2, label='Basin')
-                
-                # 3. Save to a dedicated debug folder so the script doesn't freeze
-                os.makedirs('debug_plots/fail', exist_ok=True)
-                # Clean up the filename to make it easy to find
-                clean_name = os.path.basename(radarFile) if isinstance(radarFile, str) else "streamed_radar"
-                plot_path = f"debug_plots/fail/mismatch_{clean_name}_{lsrId}_{radar_file_name}.png"
-                
-                plt.savefig(plot_path, bbox_inches='tight')
-                plt.close(fig)
-                print(f"📸 Diagnostic plot successfully saved to: {plot_path}")
-            except Exception as plot_err:
-                print(f"Could not generate debug plot: {plot_err}")
-            # --- VISUAL DEBUGGER END ---
+            print(f"⚠️ Overlap error caught.")
+            if save_debug_plots:
+                print("Generating diagnostic plot...")
+                try:
+                    fig, ax = plt.subplots(figsize=(10, 10))
+
+                    # 1. Plot the reprojected radar raster grid (in EPSG:4326)
+                    with rasterio.open(dst_file) as src_debug:
+                        rio_show(src_debug, ax=ax, cmap='viridis', title=f"Mismatch: File vs Basin")
+
+                    # 2. Overlay your basin geometry outline in a bold color
+                    gpd.GeoSeries([reportBasinGeometry]).plot(ax=ax, facecolor='none', edgecolor='red', linewidth=2, label='Basin')
+
+                    # 3. Save to a dedicated debug folder so the script doesn't freeze
+                    os.makedirs('debug_plots/fail', exist_ok=True)
+                    # Clean up the filename to make it easy to find
+                    clean_name = os.path.basename(radarFile) if isinstance(radarFile, str) else "streamed_radar"
+                    plot_path = f"debug_plots/fail/mismatch_{clean_name}_{lsrId}_{radar_file_name}.png"
+
+                    plt.savefig(plot_path, bbox_inches='tight')
+                    plt.close(fig)
+                    print(f"📸 Diagnostic plot successfully saved to: {plot_path}")
+                except Exception as plot_err:
+                    print(f"Could not generate debug plot: {plot_err}")
+            # --- VISUAL DEBUGGER END (gated behind save_debug_plots) ---
             
     finally:
         # 8. Clean up temp files safely
